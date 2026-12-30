@@ -15,7 +15,7 @@ let loaded = false;
 let loadFailed = false;
 let lastLoad = 0;
 let urlMap = {}; // photo path -> temporary link
-let view = 'ideas'; // 'ideas' or 'recipes'
+let view = 'ideas'; // 'ideas', 'restaurants' or 'recipes'
 let tab = 'todo';
 let query = '';
 let filters = { cost: '', duration: '', distance: '', season: '', tag: '', sort: '' };
@@ -260,15 +260,19 @@ async function loadIdeas() {
   }
 
   // Recipes and feedback come from tables added later. If they are missing, the rest still works.
-  const [rc, fb] = await Promise.all([
+  const [rc, fb, rs] = await Promise.all([
     sb.from('recipes').select('id,data'),
     sb.from('feedback').select('idea_id,user_id,author,reaction,comment,updated_at'),
+    sb.from('restaurants').select('id,data'),
   ]);
   // Only a missing table means "setup not done". Any other error (no permission, server trouble,
   // no internet) is a real problem, so it goes to the normal error banner.
   const problems = [rc.error, fb.error].filter(Boolean);
   const realProblem = problems.find((e) => !isMissingTable(e));
   if (realProblem) throw realProblem;
+  if (rs.error && !isMissingTable(rs.error)) throw rs.error;
+  restaurantsReady = !rs.error; // has its own setup file, so it never affects recipes
+  restaurants = restaurantsReady ? keepSame(restaurants, (rs.data || []).map((r) => normalizeRestaurant({ ...r.data, id: r.id }))) : [];
   featuresReady = problems.length === 0;
   recipes = featuresReady ? keepSame(recipes, (rc.data || []).map((r) => normalizeRecipe({ ...r.data, id: r.id }))) : [];
   feedback = {};
@@ -285,7 +289,7 @@ async function loadIdeas() {
 }
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const normFor = (table) => (table === 'ideas' ? normalize : table === 'recipes' ? normalizeRecipe : (x) => x);
+const normFor = (table) => (table === 'ideas' ? normalize : table === 'recipes' ? normalizeRecipe : table === 'restaurants' ? normalizeRestaurant : (x) => x);
 
 // Which fields of `now` differ from `base` (how the item looked before the change).
 function diffFields(now, base) {
@@ -595,7 +599,7 @@ async function urlToDataUrl(url) {
 }
 
 async function exportBackup() {
-  const out = { app: 'date-ideas', version: 1, exportedAt: new Date().toISOString(), ideas: [], recipes, feedback: Object.values(feedback).flat() };
+  const out = { app: 'date-ideas', version: 1, exportedAt: new Date().toISOString(), ideas: [], recipes, restaurants, feedback: Object.values(feedback).flat() };
   for (const i of myIdeas()) {
     const c = JSON.parse(JSON.stringify(i));
     for (const key of ['image', 'donePhoto']) {
@@ -640,10 +644,10 @@ function showBackup() {
        <span style="width:50px"></span>
      </div>
      <div class="sheet-body">
-       <p class="hint" style="margin-top:0">Saves all your ideas (with photos) and recipes in one file. Keep it somewhere safe, like Files or your computer.</p>
+       <p class="hint" style="margin-top:0">Saves all your ideas (with photos), restaurants and recipes in one file. Keep it somewhere safe, like Files or your computer.</p>
        <button class="btn" data-act="export">Download backup</button>
        <div class="sec">Restore</div>
-       <p class="hint" style="margin-top:0">Adds ideas, recipes and your own feedback from a backup file. Anything already here is left alone.</p>
+       <p class="hint" style="margin-top:0">Adds ideas, restaurants, recipes and your own feedback from a backup file. Anything already here is left alone.</p>
        <div class="field"><input type="file" id="restoreFile" accept=".json,application/json"></div>
        <button class="btn ghost" data-act="restore">Restore from file</button>
        <p class="hint" id="backupMsg"></p>
@@ -671,6 +675,7 @@ function showBackup() {
           }
           if (!data || data.app !== 'date-ideas' || !Array.isArray(data.ideas)) return say("That file isn't a Date Ideas backup.", true);
           const backupRecipes = Array.isArray(data.recipes) ? data.recipes.filter(Boolean) : [];
+          const backupRestaurants = Array.isArray(data.restaurants) ? data.restaurants.filter(Boolean) : [];
           // The database lets each person change only their own feedback, so I can only
           // bring back my own. Other people's entries stay in the file but are not restored here.
           const backupFeedback = Array.isArray(data.feedback) ? data.feedback.filter(Boolean) : [];
@@ -682,6 +687,7 @@ function showBackup() {
           let lastErr = null;
           let needRecipes = 0; // not restored because supabase-update.sql has not been run
           let needFeedback = 0;
+          let needRestaurants = 0; // not restored because supabase-restaurants.sql has not been run
           for (const old of data.ideas) {
             if (ideas.some((x) => x.id === old.id)) {
               skipped++;
@@ -711,6 +717,23 @@ function showBackup() {
             }
           } else {
             needRecipes = backupRecipes.length;
+          }
+          if (restaurantsReady) {
+            for (const r of backupRestaurants) {
+              if (restaurants.some((x) => x.id === r.id)) {
+                skipped++;
+                continue;
+              }
+              try {
+                await saveRestaurant(normalizeRestaurant(r));
+                added++;
+              } catch (e) {
+                failed++;
+                lastErr = e;
+              }
+            }
+          } else {
+            needRestaurants = backupRestaurants.length;
           }
           // Reload first, so feedback is matched against the ideas and feedback that really exist now.
           const fresh = await refresh();
@@ -750,8 +773,9 @@ function showBackup() {
             if (needFeedback) what.push(`${needFeedback} feedback ${needFeedback === 1 ? 'entry' : 'entries'}`);
             notes.push(`${what.join(' and ')} not restored, because recipes and feedback need one more setup step. Run supabase-update.sql in Supabase, then restore this file again`);
           }
+          if (needRestaurants) notes.push(`${needRestaurants} restaurant${needRestaurants === 1 ? '' : 's'} not restored. Run supabase-restaurants.sql in Supabase, then restore this file again`);
           if (failed) notes.push(`${failed} failed. ${errText('restore', lastErr)}`);
-          say([`Added ${added}, skipped ${skipped} already here`, ...notes].map(end).join(' '), failed > 0 || needRecipes > 0 || needFeedback > 0);
+          say([`Added ${added}, skipped ${skipped} already here`, ...notes].map(end).join(' '), failed > 0 || needRecipes > 0 || needFeedback > 0 || needRestaurants > 0);
         }),
     }
   );
@@ -861,14 +885,18 @@ let wasLoaded = false;
 function renderList() {
   if (loaded && !wasLoaded) { wasLoaded = true; animateNext = true; }
   const isRecipes = view === 'recipes';
-  $('#tabs').classList.toggle('hidden', isRecipes);
+  const isRestaurants = view === 'restaurants';
+  $('#tabs').classList.toggle('hidden', view !== 'ideas');
   $('#filterBtn').classList.toggle('hidden', isRecipes);
+  tidyRestFilters();
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
-  $('#search').placeholder = isRecipes ? 'Search recipes…' : 'Search ideas…';
+  $('#search').placeholder = isRecipes ? 'Search recipes…' : isRestaurants ? 'Search restaurants…' : 'Search ideas…';
 
   let html;
   if (!loaded) {
     html = loadFailed ? emptyBox('oops', 'Oops', "Your ideas didn't load.") : emptyBox('loading', 'Loading…', 'Fetching your ideas');
+  } else if (isRestaurants) {
+    html = restaurantListHtml();
   } else if (isRecipes) {
     const list = visibleRecipes();
     if (!featuresReady) html = emptyBox('oops', 'One more step', SETUP_HINT);
@@ -893,7 +921,7 @@ function renderList() {
   cacheSoon();
   $('#list').classList.toggle('enter', animateNext);
   animateNext = false;
-  const n = Object.values(filters).filter((v) => v !== '').length;
+  const n = Object.values(isRestaurants ? restFilters : filters).filter((v) => v !== '').length;
   $('#filterBtn').textContent = n ? `Filter (${n})` : 'Filter';
   $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
 }
@@ -1733,6 +1761,8 @@ $('#foot').addEventListener('click', async (e) => {
   user = null;
   ideas = [];
   recipes = [];
+  restaurants = [];
+  restFilters = noRestFilters();
   feedback = {};
   loaded = false;
   loadFailed = false;
@@ -1751,9 +1781,13 @@ $('#addBtn').addEventListener('click', () => {
     if (!featuresReady) return toast('Recipes need one more setup step: run supabase-update.sql in Supabase.', true);
     return showRecipeForm(null);
   }
+  if (view === 'restaurants') {
+    if (!restaurantsReady) return toast('Restaurants need one more setup step: run supabase-restaurants.sql in Supabase.', true);
+    return showRestaurantForm(null);
+  }
   showForm(null);
 });
-$('#filterBtn').addEventListener('click', showFilters);
+$('#filterBtn').addEventListener('click', () => (view === 'restaurants' ? showRestaurantFilters() : showFilters()));
 $('#refreshBtn').addEventListener('click', refresh);
 $('#tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -1778,6 +1812,7 @@ $('#list').addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   if (!card) return;
   if (card.dataset.rid) showRecipe(card.dataset.rid);
+  else if (card.dataset.eid) showRestaurant(card.dataset.eid);
   else showDetail(card.dataset.id);
 });
 // Pick up changes from your other device whenever the app comes back to the front.

@@ -324,3 +324,16 @@ input[type=date] { width: 100%; padding: 11px 12px; border: 1px solid var(--line
 /* Description box: a few lines tall and scrollable; "Show all" grows it to fit the text. */
 textarea.desc-box { min-height: 110px; height: 110px; max-height: 70vh; }
 textarea.desc-box.open { max-height: none; }
+
+
+/* ===== restaurants ===== */
+.combo { position: relative; }
+.combo input { padding-right: 52px; }
+.combo-btn { position: absolute; right: 2px; top: 2px; width: 46px; height: calc(42px * var(--z)); border: 0; background: none; color: var(--pink-d); font-size: 20px; }
+.combo-menu { margin-top: 6px; max-height: 250px; overflow-y: auto; -webkit-overflow-scrolling: touch; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 4px; }
+.combo-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); padding: 11px 12px; border-radius: 12px; font-size: calc(16px * var(--z)); }
+.combo-menu button:active { background: var(--bg); }
+.combo-menu .hint { margin: 10px 12px; }
+/* three buttons in the bottom bar: icon above the word, so it fits at every text size */
+.nav button { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 6px 4px 7px; font-size: calc(13px * var(--z)); line-height: 1.25; }
+.nav button span { font-size: 19px; }
